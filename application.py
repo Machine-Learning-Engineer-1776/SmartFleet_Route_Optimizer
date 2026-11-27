@@ -3,9 +3,17 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import folium
+import folium.plugins
 from streamlit_folium import st_folium
 import os
 from datetime import datetime, timedelta
+
+# ## Load the deterministic nearest-neighbor + 2-opt planner used by the route view.
+from route_optimizer import (
+    ASSUMED_COST_PER_MILE,
+    ASSUMED_SPEED_MPH,
+    plan_demo_route,
+)
 
 # Add mobile-responsive CSS
 st.markdown("""
@@ -41,12 +49,21 @@ try:
     weather_df = pd.read_csv('Data/Chicago Weather.csv')
     taxi_df = pd.read_excel('Data/Chicago Taxi Sampled.xlsx')
     adas_ev_df = pd.read_csv('Data/ADAS_EV_Dataset.csv')
-    terra_d2_df = pd.read_csv('Data/Terra-D2-multi-labeled-interpolated.csv')
     sentiment_df = pd.read_csv('Data/News Sentiment Analysis.csv')
     traffic_df = pd.read_csv('Data/Chicago_Traffic_Tracker.csv')
 except FileNotFoundError as e:
     st.error(f"File missing: {e}. Ensure all data files are in the Data folder.")
     st.stop()
+
+# ## The gyro file is documented as not being in the repo, so start without it rather than crashing.
+try:
+    terra_d2_df = pd.read_csv('Data/Terra-D2-multi-labeled-interpolated.csv')
+except FileNotFoundError:
+    st.warning(
+        "Gyro file Data/Terra-D2-multi-labeled-interpolated.csv is not in this repo. "
+        "Gyro risk is treated as zero until that file is added."
+    )
+    terra_d2_df = pd.DataFrame(columns=['time', 'speed', 'label'])
 
 # ============================================================================
 # DATA PREPROCESSING - DONE ONCE
@@ -164,7 +181,7 @@ if 'sensor_health' not in st.session_state:
 # MAIN DASHBOARD
 # ============================================================================
 st.title("🚛 SmartFleet Route Optimizer")
-st.markdown("**Real-time AI-powered route optimization integrating weather, crime, traffic, and sensor health data**")
+st.markdown("**Risk-scoring prototype with a deterministic nearest-neighbor + 2-opt delivery tour over sample Chicago community-area coordinates**")
 st.markdown("---")
 
 # ============================================================================
@@ -339,114 +356,170 @@ st.markdown("---")
 # ============================================================================
 st.markdown("""
 <div style='text-align: center; padding: 1rem 0;'>
-    <h3 style='color: #27AE60;'>🗺️ Real-Time Route Optimization</h3>
-    <p style='color: #666; font-size: 1em;'>AI-optimized routes avoiding high-risk zones</p>
+    <h3 style='color: #27AE60;'>🗺️ Delivery Tour Optimization</h3>
+    <p style='color: #666; font-size: 1em;'>Nearest-neighbor + 2-opt tour over sample Chicago community-area coordinates</p>
 </div>
 """, unsafe_allow_html=True)
 
+# ## Tell the viewer that the stop pins are a fixed sample set, not a live GPS feed.
+st.caption(
+    "Sample data: stop coordinates are fixed Chicago community-area centroids "
+    "(mean locations from this repo's crime sample; Burnside / area 47 uses a published "
+    "stand-in because that sample had no points there). The visit order is nearest-neighbor "
+    "plus 2-opt, so the same inputs always produce the same route. This is not a live "
+    "traffic-dispatch system and does not load the trained Random Forest models."
+)
+
 # Apply sensor weights to risk calculation
 @st.cache_data
-def calculate_route_metrics(data, vision_weight, gyro_weight, temp_f, precip_in, wind_mph, 
-                           visibility_mi, day_of_week, surge, demand_density, 
-                           crime_threshold, maintenance_impact, humidity_pct):
-    
-    # Apply sensor weights
+def calculate_route_metrics(data, crime_df, vision_weight, gyro_weight, temp_f, precip_in, wind_mph,
+                           visibility_mi, day_of_week, hour, crime_threshold, maintenance_impact,
+                           humidity_pct):
+    # ## Score each community area with the app's existing risk terms, then plan a deterministic tour.
+
+    # ## Apply the slider sensor weights to the trip-level ADAS and gyro columns.
     weighted_adas_risk = data['adas_risk'] * vision_weight
     weighted_terra_risk = data['terra_risk'] * gyro_weight
     total_sensor_risk = weighted_adas_risk + weighted_terra_risk
-    
-    # Humidity impact on vision accuracy
+
+    # ## Rebuild the humidity-vs-accuracy curve so the sensor panel and alerts stay in sync.
     humidity_range = np.linspace(0, 100, 100)
     base_accuracy = 0.95
     failure_rate = 0.0008 * (humidity_range - 40)**2
     vision_accuracy = base_accuracy * (1 - failure_rate)
-    
-    # Route simulation
-    locations_pos = {i: (np.random.rand(), np.random.rand()) for i in range(77)}
-    route = [locations_pos[0]]
-    risk_avoided = 0
-    current_idx = 0
-    total_reward = 0
 
-    for _ in range(5):
-        row = data.iloc[_ % len(data)]
-        # Enhanced risk calculation
-        weather_factor = 1 + (precip_in * 0.5) + (wind_mph * 0.02) + ((100 - visibility_mi * 10) * 0.01)
-        temporal_factor = 1.2 if day_of_week in ['Friday', 'Saturday'] else 1.0
-        total_risk = (row['crime_prob'] + row['weather_risk'] + total_sensor_risk.iloc[_ % len(total_sensor_risk)] + 
-                      row['sentiment_risk'] + row['traffic_risk']) * weather_factor * temporal_factor
-        
-        risk_threshold = crime_threshold * (1 + maintenance_impact * 0.5)
-        if total_risk > risk_threshold:
-            risk_avoided += 1
-            action = np.random.randint(0, 77)
+    # ## Turn each zone's share of its own violent-crime count at this hour into a 0-1 crime term.
+    zone_hour_counts = crime_df.groupby(['zone', 'hour']).size()
+    zone_totals = crime_df.groupby('zone').size()
+    crime_prob = {}
+    for zone in range(1, 78):
+        total = float(zone_totals.get(zone, 0))
+        if total <= 0:
+            crime_prob[zone] = 0.0
         else:
-            action = np.random.randint(0, 77)
-        
-        distance = np.abs(action - current_idx) * 0.1
-        base_reward = (row['surge'] * 5 * (1 + demand_density / 200)) - distance
-        risk_penalty = total_risk * 2
-        sensor_penalty = (1 - vision_accuracy.mean()) * 500
-        total_reward += base_reward - risk_penalty - sensor_penalty
-        current_idx = action
-        route.append(locations_pos[current_idx])
-    
-    return route, risk_avoided, total_reward, total_sensor_risk, vision_accuracy
+            crime_prob[zone] = float(zone_hour_counts.get((zone, int(hour)), 0)) / total
 
-# Calculate route metrics
-route, risk_avoided, total_reward, total_sensor_risk, vision_accuracy = calculate_route_metrics(
-    data, vision_weight, gyro_weight, temp_f, precip_in, wind_mph, visibility_mi, 
-    day_of_week, surge, demand_density, crime_threshold, maintenance_impact, humidity_pct
+    # ## Weather risk follows the same thresholds as preprocessing, using the current sliders.
+    weather_risk = 2.0 if (temp_f > 80 or precip_in > 0.1) else 0.0
+    weather_factor = 1 + (precip_in * 0.5) + (wind_mph * 0.02) + ((100 - visibility_mi * 10) * 0.01)
+    temporal_factor = 1.2 if day_of_week in ['Friday', 'Saturday'] else 1.0
+    mean_sensor = float(total_sensor_risk.mean()) if len(total_sensor_risk) else 0.0
+    mean_sentiment = float(data['sentiment_risk'].mean()) if len(data) else 0.0
+    mean_traffic = float(data['traffic_risk'].mean()) if len(data) else 0.0
+
+    # ## Combine crime, weather, sensors, sentiment, and traffic into one risk score per zone.
+    zone_risks = {}
+    for zone in range(1, 78):
+        zone_risks[zone] = (
+            crime_prob[zone] + weather_risk + mean_sensor + mean_sentiment + mean_traffic
+        ) * weather_factor * temporal_factor
+
+    # ## Compare the crime-risk slider to each zone's crime score, then optimize the remaining stops.
+    # ## Weather and sensor terms still guide visit order through the risk-weighted tour cost.
+    risk_threshold = crime_threshold * (1 + maintenance_impact * 0.5)
+    planned = plan_demo_route(
+        zone_risks,
+        risk_threshold,
+        precip_in=precip_in,
+        selection_risks=crime_prob,
+    )
+    return planned, total_sensor_risk, vision_accuracy, zone_risks
+
+# ## Compute the tour and the metrics the rest of the page will display.
+planned, total_sensor_risk, vision_accuracy, zone_risks = calculate_route_metrics(
+    data, crime_df, vision_weight, gyro_weight, temp_f, precip_in, wind_mph, visibility_mi,
+    day_of_week, hour, crime_threshold, maintenance_impact, humidity_pct
 )
+
+# ## Expose the planned-tour figures under the old variable names used later on this page.
+risk_avoided = planned["risk_avoided"]
+route_distance_miles = planned["distance_miles"]
+naive_distance_miles = planned["naive_distance_miles"]
+miles_saved = planned["miles_saved"]
+est_time_minutes = planned["est_time_minutes"]
+route_savings = planned["assumed_savings_dollars"]
+stop_rows = planned["stop_rows"]
 
 # Display route plot
 fig, ax = plt.subplots(figsize=(12, 8))
-route_array = np.array(route)
-ax.plot(route_array[:, 0], route_array[:, 1], 'o-', linewidth=3, markersize=8, 
-        color='#2ECC71' if risk_avoided >= 3 else '#E67E22', 
-        label=f'Optimized Route (Avoided {risk_avoided}/5 risks)')
-ax.scatter([0.5], [0.5], s=200, color='red', alpha=0.7, marker='X', label='High Risk Zone Avoided')
-ax.set_title(f'🧠 AI Route at {day_of_week[:3]} {hour}:00 | Surge {surge:.1f}x | '
-             f'Risks Avoided: {risk_avoided}/5\n'
-             f'Vision Accuracy: {vision_accuracy.mean()*100:.1f}% | Sensor Impact: ${total_sensor_savings:,} savings',
-             fontsize=14, fontweight='bold', pad=20)
+# ## Plot the closed tour in longitude/latitude so the picture matches the map below.
+lons = [row["lon"] for row in stop_rows]
+lats = [row["lat"] for row in stop_rows]
+line_color = '#2ECC71' if miles_saved >= 0 else '#E67E22'
+ax.plot(lons, lats, 'o-', linewidth=3, markersize=8, color=line_color,
+        label=(
+            f"Optimized tour ({route_distance_miles:.1f} mi, "
+            f"{est_time_minutes:.0f} min, {miles_saved:.1f} mi vs naive order)"
+        ))
+# ## Label each stop so a reviewer can see the depot and the visit order.
+for i, row in enumerate(stop_rows[:-1]):
+    label = f"{i}. {row['name']}" + (" (depot)" if row["is_depot"] else "")
+    ax.annotate(label, (row["lon"], row["lat"]), textcoords="offset points",
+                xytext=(6, 6), fontsize=8)
+ax.set_xlabel("Longitude")
+ax.set_ylabel("Latitude")
+ax.set_title(
+    f'Nearest-neighbor + 2-opt tour at {day_of_week[:3]} {hour}:00 | '
+    f'{route_distance_miles:.1f} miles, about {est_time_minutes:.0f} min\n'
+    f'{miles_saved:.1f} miles shorter than the unoptimized visit order | '
+    f'{risk_avoided} high-risk sample stop(s) swapped out',
+    fontsize=14, fontweight='bold', pad=20
+)
 ax.legend(fontsize=11)
 ax.grid(True, alpha=0.3)
+ax.set_aspect('equal', adjustable='datalim')
 plt.tight_layout()
 st.pyplot(fig)
+
+st.markdown(
+    f"**Tour metrics (from the computed route):** {route_distance_miles:.2f} miles, "
+    f"about {est_time_minutes:.0f} minutes at an assumed {ASSUMED_SPEED_MPH:.0f} mph city speed"
+    f"{' (slowed for rain)' if precip_in > 0 else ''}. "
+    f"The same stops in list order are {naive_distance_miles:.2f} miles, so the optimizer "
+    f"saves {miles_saved:.2f} miles"
+    f"{f' (about ${route_savings:,.2f} at an assumed ${ASSUMED_COST_PER_MILE:.2f}/mile — not a measured result)' if miles_saved > 0 else ''}."
+)
 
 # ============================================================================
 # CHICAGO INTERACTIVE MAP
 # ============================================================================
 st.markdown("### 🗺️ Chicago Risk Heatmap & Route")
+st.caption("The line on this map is the same optimized tour plotted above, using the sample centroids.")
 chicago_center = [41.8781, -87.6298]
-m = folium.Map(location=chicago_center, zoom_start=11, tiles='CartoDB positron', width="100%", height=500)
+# ## Use OpenStreetMap tiles so the map still renders without a CartoDB API key.
+m = folium.Map(location=chicago_center, zoom_start=11, tiles='OpenStreetMap', width="100%", height=500)
 
 # Crime heatmap
 crime_locs = crime_df[['Latitude', 'Longitude']].dropna().values
-folium.plugins.HeatMap(crime_locs, radius=20, blur=15, 
-                      gradient={0.2: 'blue', 0.4: 'yellow', 0.6: 'orange', 1.0: 'red'}).add_to(m)
+if len(crime_locs):
+    folium.plugins.HeatMap(crime_locs, radius=20, blur=15,
+                          gradient={0.2: 'blue', 0.4: 'yellow', 0.6: 'orange', 1.0: 'red'}).add_to(m)
 
-# Optimized route with sensor-aware markers
-route_lats, route_lons = [], []
-for i in range(5):
-    row_idx = i % len(data)
-    lat = taxi_df.iloc[row_idx].get('Pickup Centroid Latitude', 41.8781)
-    lon = taxi_df.iloc[row_idx].get('Pickup Centroid Longitude', -87.6298)
-    route_lats.append(lat)
-    route_lons.append(lon)
-    
-    # Color-code markers by sensor risk
-    sensor_risk_level = total_sensor_risk.iloc[row_idx % len(total_sensor_risk)]
-    color = 'green' if sensor_risk_level < 0.5 else 'orange' if sensor_risk_level < 1.0 else 'red'
-    folium.CircleMarker([lat, lon], radius=8, popup=f'Sensor Risk: {sensor_risk_level:.2f}', 
-                       color=color, fill=True, fillOpacity=0.7).add_to(m)
+# ## Draw the computed tour, coloring each pin by that community area's risk score.
+route_points = []
+for i, row in enumerate(stop_rows):
+    lat, lon = row["lat"], row["lon"]
+    route_points.append((lat, lon))
+    risk_level = row["risk"]
+    color = 'green' if risk_level < 0.5 else 'orange' if risk_level < 1.0 else 'red'
+    role = "Depot" if row["is_depot"] else f"Stop {i}"
+    folium.CircleMarker(
+        [lat, lon],
+        radius=10 if row["is_depot"] else 8,
+        popup=f"{role}: {row['name']} (area {row['zone']}) | risk {risk_level:.2f}",
+        color=color, fill=True, fillOpacity=0.7
+    ).add_to(m)
 
-folium.PolyLine(list(zip(route_lats, route_lons)), color='#2ECC71', weight=5, 
-                popup=f'AI Route: {risk_avoided}/5 risks avoided | ${abs(total_reward*20):,.0f} saved').add_to(m)
+folium.PolyLine(
+    route_points, color='#2ECC71', weight=5,
+    popup=(
+        f"NN+2-opt tour: {route_distance_miles:.1f} mi, "
+        f"{miles_saved:.1f} mi shorter than naive order"
+    )
+).add_to(m)
 
 # Add weather popup
-folium.Marker(chicago_center, popup=f'Weather: {temp_f:.0f}°F, {precip_in}" rain, {wind_mph}mph wind', 
+folium.Marker(chicago_center, popup=f'Weather: {temp_f:.0f}°F, {precip_in}" rain, {wind_mph}mph wind',
               icon=folium.Icon(color='blue', icon='cloud')).add_to(m)
 
 st_folium(m, width="100%", height=500)
@@ -457,7 +530,20 @@ if precip_in > 0.5:
     st.warning(f"🌧️ Heavy rain detected ({precip_in:.1f}\") - Vision sensor accuracy reduced to {vision_accuracy[int(humidity_pct)]*100:.0f}%")
 if total_sensor_risk.max() > 1.0:
     st.error(f"🚨 Critical sensor risk detected! Vision failure probability: {(1-vision_accuracy.mean())*100:.1f}%")
-st.success(f"💰 Route optimization complete: **${abs(total_reward * 20):,.0f} saved** | {risk_avoided}/5 high-risk zones avoided")
+# ## Report miles and minutes from the computed tour, and only show dollars as an assumed rate.
+if miles_saved > 0:
+    st.success(
+        f"Route optimization complete: **{miles_saved:.2f} miles shorter** than the unoptimized visit order "
+        f"({route_distance_miles:.2f} mi, about {est_time_minutes:.0f} min) | "
+        f"{risk_avoided} high-risk sample stop(s) swapped out | "
+        f"about ${route_savings:,.2f} at an assumed ${ASSUMED_COST_PER_MILE:.2f}/mile (not a measured result)"
+    )
+else:
+    st.info(
+        f"Route computed: **{route_distance_miles:.2f} miles**, about {est_time_minutes:.0f} min "
+        f"(no shorter than the unoptimized visit order on this stop set) | "
+        f"{risk_avoided} high-risk sample stop(s) swapped out"
+    )
 
 st.markdown("---")
 
@@ -479,17 +565,21 @@ with col_k1:
     st.metric("Active Vehicles", f"{len(taxi_df) * 1000:,}", delta=f"+{demand_density/10:.0f} today")
 
 with col_k2:
-    st.markdown("### Daily Route Savings")
-    route_savings = abs(total_reward * 20)
-    st.metric("Route Savings", f"${route_savings:,.0f}", delta=f"+${int(surge*100):,} optimized")
+    st.markdown("### Route Distance Saved")
+    # ## Show miles the optimizer cut from the naive visit order, not a random dollar figure.
+    st.metric(
+        "Miles vs naive order",
+        f"{miles_saved:.2f} mi",
+        delta=f"{route_distance_miles:.1f} mi tour / ~{est_time_minutes:.0f} min",
+    )
 
 # HORIZONTAL LINE SEPARATOR
 st.markdown("---")
 
 with col_k3:
     st.markdown("### Risk Reduction")
-    risk_reduction_pct = risk_avoided/5*100
-    st.metric("Risk Avoided", f"{risk_reduction_pct:.0f}%", delta=f"+{int((vision_weight+gyro_weight)/4*10):.0f}%")
+    # ## This count is how many planned sample stops were swapped for being over the risk threshold.
+    st.metric("High-risk stops swapped", f"{risk_avoided}", delta=f"{len(planned['selected_zones'])} stops kept")
 
 with col_k4:
     st.markdown("### Sensor ROI")
@@ -502,10 +592,12 @@ col_p1, col_p2, col_p3 = st.columns(3)
 with col_p1:
     st.subheader("🚀 Route Performance")
     fig_perf, ax_perf = plt.subplots(figsize=(6, 4))
-    performance_data = [risk_avoided, 5-risk_avoided, int(demand_density/50)]
-    ax_perf.pie(performance_data, labels=['Safe Routes', 'Risk Zones', 'High Demand'], 
+    # ## Use only non-negative counts from the computed tour so the pie cannot crash.
+    stops_kept = len(planned['selected_zones'])
+    performance_data = [stops_kept, risk_avoided, max(0, int(demand_density/50))]
+    ax_perf.pie(performance_data, labels=['Stops kept', 'High-risk swapped', 'High Demand'],
                 autopct='%1.1f%%', colors=['#2ECC71', '#E74C3C', '#3498DB'], startangle=90)
-    ax_perf.set_title('Route Success Rate')
+    ax_perf.set_title('Route mix (stops vs swaps vs demand)')
     st.pyplot(fig_perf)
 
 # HORIZONTAL LINE SEPARATOR

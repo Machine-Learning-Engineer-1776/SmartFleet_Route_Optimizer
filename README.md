@@ -17,7 +17,7 @@ A Streamlit prototype that combines Chicago crime, taxi, traffic, weather, vehic
 - **Risk scoring:** rule-based risk terms (crime rate, weather thresholds, obstacle distance, gyro labels, negative sentiment, traffic speed), weighted by user-controlled sliders
 - **Scenario controls:** day/hour, temperature, rain, wind, humidity, visibility, surge multiplier, demand density, crime threshold, sensor weights
 - **Sensor panel:** vision-sensor accuracy vs. humidity from a quadratic formula, plus gyro risk
-- **Route view:** a simulated 5-stop route scored against the risk formula (next stops are sampled randomly, so this is an illustration, not an optimized route)
+- **Route view:** a 5-stop delivery tour over fixed Chicago community-area centroids, ordered by nearest-neighbor plus 2-opt (the same inputs always give the same route). High-risk sample stops are swapped out when they exceed the crime-risk threshold. Coordinates are sample data, labeled in the UI. Distance, time, and miles saved come from that computed tour, not from random numbers.
 - **Chicago map:** Folium heatmap of crime locations with route and sensor-risk markers
 - **Executive dashboard + what-if cost estimator:** KPIs and annual savings computed from your fleet inputs and **assumed** savings percentages. These are scenario estimates, not measured outcomes.
 
@@ -45,9 +45,9 @@ Caveats:
 - Dollar savings shown in the app (and in `business_impact.txt` / the A/B testing folder) are outputs of assumption-based calculators, not observed results.
 
 ### Next steps
-- Replace the random route sampling with a real optimizer (e.g. shortest path over a risk-weighted road graph)
 - Serve the trained models in the app instead of fixed formulas
 - Evaluate on a larger, fully real labelled dataset
+- Optional: replace the community-area hop model with a risk-weighted shortest path over a real road graph
 
 ---
 
@@ -90,7 +90,7 @@ pip install -r requirements.txt
 streamlit run application.py
 ```
 
-`Dockerfile.txt` holds the container setup used for deployment (rename to `Dockerfile`; it expects the app file as `app.py`).
+`Dockerfile` holds the container setup used for deployment (it runs `application.py` and copies `route_optimizer.py`).
 
 ---
 
@@ -102,13 +102,15 @@ Streamlit, pandas, NumPy, Matplotlib, Folium / streamlit-folium, scikit-learn (R
 ## Project structure
 ```
 application.py                     # Streamlit app
+route_optimizer.py                 # Deterministic nearest-neighbor + 2-opt tour planner
+tests/test_route_optimizer.py      # Repeatability, valid-tour, and 2-opt checks
 requirements.txt
 Data/                              # sampled Chicago + sensor + sentiment data
 ML Model Evaluations/              # Random Forest evaluation notebook, metrics, plots, A/B test simulation files
 LLM Model/                         # X sentiment scraper + LLM alert notebook
 Architecture/                      # deployment design notebook
 Machine Learning Algorithms Details.docx
-Dockerfile.txt, Dockerignore.txt
+Dockerfile, .dockerignore
 ```
 
 <img width="1081" height="725" alt="Route view" src="https://github.com/user-attachments/assets/917b6b74-0ee4-4b32-9553-25e4012ca2ff" />
