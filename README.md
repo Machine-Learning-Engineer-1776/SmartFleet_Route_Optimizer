@@ -1,6 +1,6 @@
 # 🚛 SmartFleet Route Optimizer
 
-> **Status:** the route view is a simulation today. The next stop is picked at random, not by an optimizer. A risk-weighted route is in progress; this README will be updated when it ships.
+> **Status:** the route view builds a deterministic 5-stop tour (nearest-neighbor + 2-opt) over sample Chicago community-area coordinates. It is a prototype demo over sample data, not a live fleet-routing product, and it does not yet use the trained Random Forest models or a real road graph.
 
 A Streamlit prototype that combines Chicago crime, taxi, traffic, weather, vehicle-sensor and event-sentiment data into a route risk score, with an interactive map, scenario controls and a what-if cost calculator. Supporting notebooks cover a Random Forest risk evaluation and an X (Twitter) sentiment + LLM-summary pipeline.
 
@@ -60,7 +60,7 @@ graph LR
     A[Sampled Chicago data<br/>taxi, crime, weather, traffic,<br/>ADAS sensor, sentiment] --> B[Merge by time / zone]
     B --> C[Rule-based risk score<br/>weighted by sliders]
     C --> D[Charts, KPIs,<br/>what-if cost estimate]
-    C --> E[Route view<br/>random next stop - simulation]
+    C --> E[Route view<br/>nearest-neighbor + 2-opt tour over sample stops]
     C --> F[Folium crime heatmap]
     G[Notebooks: Random Forest risk models,<br/>X sentiment + LLM alerts] -.not loaded by the app.-> C
 ```
