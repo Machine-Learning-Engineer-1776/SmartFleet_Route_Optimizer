@@ -15,6 +15,13 @@ from route_optimizer import (
     plan_demo_route,
 )
 
+# ## Streamlit markdown treats paired $...$ as LaTeX, so dollar amounts are
+# ## written as \$ and stay a literal currency symbol. Keep the backslash in
+# ## this constant, not inside an f-string expression: Python 3.10 (the live
+# ## server) raises SyntaxError if an f-string expression contains a backslash.
+# ## Tested on Python 3.10 (matches the live server).
+DOLLAR = "\\$"
+
 # Add mobile-responsive CSS
 st.markdown("""
 <style>
@@ -274,9 +281,7 @@ st.markdown("---")
 # ============================================================================
 # ADVANCED SENSOR INTELLIGENCE SECTION
 # ============================================================================
-# ## Streamlit markdown treats paired $...$ as LaTeX, so every dollar amount
-# ## shown through markdown, captions, write, metric, info, or success is written
-# ## as \$ and stays a literal currency symbol.
+# ## Dollar amounts in this HTML block use \$ as well (regular string, not an f-string).
 st.markdown("""
 <div style='text-align: center; padding: 2rem 0;'>
     <h2 style='color: #E74C3C;'>🤖 Advanced Sensor Intelligence</h2>
@@ -294,7 +299,7 @@ with col_s1:
                              key="vision_weight_slider", 
                              help="Higher weight prioritizes obstacle detection (increases fuel efficiency 12%)")
     st.session_state.controls['vision_weight'] = vision_weight
-    st.info(f"**Cost Savings:** \\${st.session_state.sensor_health['vision_sensor']['cost_impact']:,}/year")
+    st.info(f"**Cost Savings:** {DOLLAR}{st.session_state.sensor_health['vision_sensor']['cost_impact']:,}/year")
 
 with col_s2:
     st.markdown("**Gyro Sensor (Terra-D2) Impact**")
@@ -302,7 +307,7 @@ with col_s2:
                            key="gyro_weight_slider", 
                            help="Higher weight prioritizes stability detection (reduces accidents 18%)")
     st.session_state.controls['gyro_weight'] = gyro_weight
-    st.info(f"**Cost Savings:** \\${st.session_state.sensor_health['gyro_sensor']['cost_impact']:,}/year")
+    st.info(f"**Cost Savings:** {DOLLAR}{st.session_state.sensor_health['gyro_sensor']['cost_impact']:,}/year")
 
 with col_s3:
     st.markdown("**Sensor Health Status**")
@@ -344,7 +349,7 @@ with col_v2:
     # Sensor ROI Impact
     st.markdown("**Sensor ROI Impact**")
     total_sensor_savings = st.session_state.sensor_health['vision_sensor']['cost_impact'] + st.session_state.sensor_health['gyro_sensor']['cost_impact']
-    st.metric("Total Annual Savings", f"\\${total_sensor_savings:,}", delta="+15% QoQ")
+    st.metric("Total Annual Savings", f"{DOLLAR}{total_sensor_savings:,}", delta="+15% QoQ")
     
     # Quick stats
     st.markdown("**Key Metrics:**")
@@ -475,13 +480,22 @@ plt.tight_layout()
 st.pyplot(fig)
 
 # ## Escape the two $ amounts below. Unescaped, Streamlit renders them as math.
+# ## Precompute the cost note so no backslash sits inside an f-string expression
+# ## (Python 3.10, the live server, would reject that as a SyntaxError).
+if miles_saved > 0:
+    assumed_cost_note = (
+        f" (about {DOLLAR}{route_savings:,.2f} at an assumed "
+        f"{DOLLAR}{ASSUMED_COST_PER_MILE:.2f}/mile — not a measured result)"
+    )
+else:
+    assumed_cost_note = ""
 st.markdown(
     f"**Tour metrics (from the computed route):** {route_distance_miles:.2f} miles, "
     f"about {est_time_minutes:.0f} minutes at an assumed {ASSUMED_SPEED_MPH:.0f} mph city speed"
     f"{' (slowed for rain)' if precip_in > 0 else ''}. "
     f"The same stops in list order are {naive_distance_miles:.2f} miles, so the optimizer "
     f"saves {miles_saved:.2f} miles"
-    f"{f' (about \\${route_savings:,.2f} at an assumed \\${ASSUMED_COST_PER_MILE:.2f}/mile — not a measured result)' if miles_saved > 0 else ''}."
+    f"{assumed_cost_note}."
 )
 
 # ============================================================================
@@ -540,7 +554,7 @@ if miles_saved > 0:
         f"Route optimization complete: **{miles_saved:.2f} miles shorter** than the unoptimized visit order "
         f"({route_distance_miles:.2f} mi, about {est_time_minutes:.0f} min) | "
         f"{risk_avoided} high-risk sample stop(s) swapped out | "
-        f"about \\${route_savings:,.2f} at an assumed \\${ASSUMED_COST_PER_MILE:.2f}/mile (not a measured result)"
+        f"about {DOLLAR}{route_savings:,.2f} at an assumed {DOLLAR}{ASSUMED_COST_PER_MILE:.2f}/mile (not a measured result)"
     )
 else:
     st.info(
@@ -587,7 +601,7 @@ with col_k3:
 
 with col_k4:
     st.markdown("### Sensor ROI")
-    st.metric("Annual Savings", f"\\${total_sensor_savings:,}", delta="+15% QoQ")
+    st.metric("Annual Savings", f"{DOLLAR}{total_sensor_savings:,}", delta="+15% QoQ")
 
 # Performance Overview Row
 col_p1, col_p2, col_p3 = st.columns(3)
@@ -718,21 +732,21 @@ with st.container():
     with col_r1:
         st.metric(
             "Current Annual Fleet Cost", 
-            f"\\${current_annual_cost:,.0f}", 
+            f"{DOLLAR}{current_annual_cost:,.0f}", 
             help="Total annual operating cost without optimization"
         )
     
     with col_r2:
         st.metric(
             "Optimized Annual Fleet Cost", 
-            f"\\${optimized_annual_cost:,.0f}", 
+            f"{DOLLAR}{optimized_annual_cost:,.0f}", 
             help="Total annual operating cost with SmartFleet optimization"
         )
     
     st.markdown("---")
     st.metric(
         "ANNUAL COST REDUCTION", 
-        f"\\${annual_savings:,.0f}", 
+        f"{DOLLAR}{annual_savings:,.0f}", 
         delta=f"-{optimization_rate:.1f}%",
         help="Money saved annually through route optimization"
     )
