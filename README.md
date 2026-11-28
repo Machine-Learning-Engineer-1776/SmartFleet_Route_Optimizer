@@ -1,6 +1,6 @@
 # 🚛 SmartFleet Route Optimizer
 
-> **Status:** the route view is a simulation today. The next stop is picked at random, not by an optimizer. A risk-weighted route is in progress; this README will be updated when it ships.
+> **Status:** the route view builds a deterministic 5-stop tour (nearest-neighbor + 2-opt) over sample Chicago community-area coordinates. It is a prototype demo over sample data, not a live fleet-routing product, and it does not yet use the trained Random Forest models or a real road graph.
 
 A Streamlit prototype that combines Chicago crime, taxi, traffic, weather, vehicle-sensor and event-sentiment data into a route risk score, with an interactive map, scenario controls and a what-if cost calculator. Supporting notebooks cover a Random Forest risk evaluation and an X (Twitter) sentiment + LLM-summary pipeline.
 
@@ -17,7 +17,7 @@ A Streamlit prototype that combines Chicago crime, taxi, traffic, weather, vehic
 - **Risk scoring:** rule-based risk terms (crime rate, weather thresholds, obstacle distance, gyro labels, negative sentiment, traffic speed), weighted by user-controlled sliders
 - **Scenario controls:** day/hour, temperature, rain, wind, humidity, visibility, surge multiplier, demand density, crime threshold, sensor weights
 - **Sensor panel:** vision-sensor accuracy vs. humidity from a quadratic formula, plus gyro risk
-- **Route view:** a simulated 5-stop route scored against the risk formula (next stops are sampled randomly, so this is an illustration, not an optimized route)
+- **Route view:** a 5-stop delivery tour over fixed Chicago community-area centroids, ordered by nearest-neighbor plus 2-opt (the same inputs always give the same route). High-risk sample stops are swapped out when they exceed the crime-risk threshold. Coordinates are sample data, labeled in the UI. Distance, time, and miles saved come from that computed tour, not from random numbers.
 - **Chicago map:** Folium heatmap of crime locations with route and sensor-risk markers
 - **Executive dashboard + what-if cost estimator:** KPIs and annual savings computed from your fleet inputs and **assumed** savings percentages. These are scenario estimates, not measured outcomes.
 
@@ -45,9 +45,9 @@ Caveats:
 - Dollar savings shown in the app (and in `business_impact.txt` / the A/B testing folder) are outputs of assumption-based calculators, not observed results.
 
 ### Next steps
-- Replace the random route sampling with a real optimizer (e.g. shortest path over a risk-weighted road graph)
 - Serve the trained models in the app instead of fixed formulas
 - Evaluate on a larger, fully real labelled dataset
+- Optional: replace the community-area hop model with a risk-weighted shortest path over a real road graph
 
 ---
 
@@ -60,7 +60,7 @@ graph LR
     A[Sampled Chicago data<br/>taxi, crime, weather, traffic,<br/>ADAS sensor, sentiment] --> B[Merge by time / zone]
     B --> C[Rule-based risk score<br/>weighted by sliders]
     C --> D[Charts, KPIs,<br/>what-if cost estimate]
-    C --> E[Route view<br/>random next stop - simulation]
+    C --> E[Route view<br/>nearest-neighbor + 2-opt tour over sample stops]
     C --> F[Folium crime heatmap]
     G[Notebooks: Random Forest risk models,<br/>X sentiment + LLM alerts] -.not loaded by the app.-> C
 ```
@@ -90,7 +90,7 @@ pip install -r requirements.txt
 streamlit run application.py
 ```
 
-`Dockerfile.txt` holds the container setup used for deployment (rename to `Dockerfile`; it expects the app file as `app.py`).
+`Dockerfile` holds the container setup used for deployment (it runs `application.py` and copies `route_optimizer.py`).
 
 ---
 
@@ -102,13 +102,15 @@ Streamlit, pandas, NumPy, Matplotlib, Folium / streamlit-folium, scikit-learn (R
 ## Project structure
 ```
 application.py                     # Streamlit app
+route_optimizer.py                 # Deterministic nearest-neighbor + 2-opt tour planner
+tests/test_route_optimizer.py      # Repeatability, valid-tour, and 2-opt checks
 requirements.txt
 Data/                              # sampled Chicago + sensor + sentiment data
 ML Model Evaluations/              # Random Forest evaluation notebook, metrics, plots, A/B test simulation files
 LLM Model/                         # X sentiment scraper + LLM alert notebook
 Architecture/                      # deployment design notebook
 Machine Learning Algorithms Details.docx
-Dockerfile.txt, Dockerignore.txt
+Dockerfile, .dockerignore
 ```
 
 <img width="1081" height="725" alt="Route view" src="https://github.com/user-attachments/assets/917b6b74-0ee4-4b32-9553-25e4012ca2ff" />
